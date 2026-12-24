@@ -1,0 +1,100 @@
+suite_name: Multi-Tenant API Authorization, Idempotency & SSE Stream Contracts
+tokens:
+  tenant_a_editor: tok_tenant_a
+  tenant_b_viewer: tok_tenant_b
+
+cases:
+  - id: API-AUTH-01
+    name: 未携带凭证访问受保护资源返回 401
+    steps:
+      - method: GET
+        path: /api/projects/proj_a/docs
+        expect_status: 401
+
+  - id: API-IDOR-02
+    name: 多租户水平越权读取拦截（Tenant A 访问 Tenant B 数据）
+    steps:
+      - method: GET
+        path: /api/projects/proj_a/docs
+        auth: tenant_a_editor
+        expect_status: 200
+      - method: GET
+        path: /api/projects/proj_b/docs
+        auth: tenant_a_editor
+        expect_status: 403
+
+  - id: API-RBAC-03
+    name: 只读角色垂直越权修改配置拦截（Viewer 写配置）
+    steps:
+      - method: POST
+        path: /api/projects/proj_b/config
+        auth: tenant_b_viewer
+        json:
+          key: rate_limit_qps
+          value: "500"
+          idempotency_key: idem_rbac_01
+        expect_status: 403
+
+  - id: API-IDEM-04
+    name: 写接口重复提交幂等去重校验（防弱网重试双写）
+    steps:
+      - method: POST
+        path: /api/projects/proj_a/config
+        auth: tenant_a_editor
+        json:
+          key: upstream_timeout_ms
+          value: "3000"
+          idempotency_key: idem_write_1001
+        expect_status: 200
+        json_checks:
+          - path: replayed
+            eq: false
+      - method: POST
+        path: /api/projects/proj_a/config
+        auth: tenant_a_editor
+        json:
+          key: upstream_timeout_ms
+          value: "3000"
+          idempotency_key: idem_write_1001
+        expect_status: 200
+        json_checks:
+          - path: replayed
+            eq: true
+      - method: GET
+        path: /api/projects/proj_a/docs
+        auth: tenant_a_editor
+        expect_status: 200
+        json_checks:
+          - path: configs
+            len_eq: 1
+
+  - id: SSE-STREAM-05
+    name: SSE 流式输出分片完整性、序号单调与 [DONE] 结束帧校验
+    steps:
+      - method: POST
+        path: /api/chat/stream
+        json:
+          prompt: "stream health check"
+          tokens_to_stream: 5
+        expect_status: 200
+        expect_sse: true
+
+  - id: SSE-FALLBACK-06
+    name: 上游触发 HTTP 429 限流与超时时的流式优雅降级校验
+    steps:
+      - method: POST
+        path: /api/chat/stream
+        json:
+          prompt: "rate limit probe"
+          simulate_upstream: rate_limit_429
+        expect_status: 200
+        expect_sse: true
+        expect_degraded: true
+      - method: POST
+        path: /api/chat/stream
+        json:
+          prompt: "timeout probe"
+          simulate_upstream: timeout
+        expect_status: 200
+        expect_sse: true
+        expect_degraded: true
